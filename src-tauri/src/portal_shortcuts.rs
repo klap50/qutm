@@ -169,16 +169,26 @@ mod linux {
             Ok(()) => Ok(()),
             Err(e) => {
                 let msg = e.to_string();
-                warn!("portal shortcuts bind failed: {msg}");
+                let hint = if msg.contains("GlobalShortcuts")
+                    || msg.contains("No such interface")
+                {
+                    format!(
+                        "{msg} — desktop portal lacks GlobalShortcuts; \
+                         falling back to plugin/CLI (bind: qutm --toggle-passthrough)"
+                    )
+                } else {
+                    msg
+                };
+                warn!("portal shortcuts bind failed: {hint}");
                 {
                     let mut inner = state.lock().await;
                     if inner.generation == generation {
                         inner.ready = false;
-                        inner.last_error = Some(msg.clone());
+                        inner.last_error = Some(hint.clone());
                     }
                 }
-                let _ = app.emit(EVENT_UNAVAILABLE, msg.clone());
-                Err(msg)
+                let _ = app.emit(EVENT_UNAVAILABLE, hint.clone());
+                Err(hint)
             }
         }
     }

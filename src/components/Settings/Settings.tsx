@@ -257,6 +257,11 @@ function GeneralSettings() {
             name="overlay"
             description="Toggle interactive mode (passthrough)"
           />
+          <p class="text-xs text-base-content/45">
+            On Wayland desktops without GlobalShortcuts (e.g. COSMIC), bind a
+            system shortcut to{" "}
+            <code class="font-mono">qutm --toggle-passthrough</code>.
+          </p>
         </Card>
         <AppearanceCard />
       </div>

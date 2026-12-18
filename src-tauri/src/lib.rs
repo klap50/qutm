@@ -1,6 +1,8 @@
 mod portal_shortcuts;
 
 #[cfg(target_os = "linux")]
+mod ipc;
+#[cfg(target_os = "linux")]
 mod linux_session;
 
 use enigo::{Direction, Enigo, Key, Keyboard, Settings};
@@ -9,7 +11,7 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::AppHandle;
-use tauri::{Emitter, PhysicalSize, WebviewWindow, Window};
+use tauri::{Emitter, PhysicalSize, RunEvent, WebviewWindow, Window};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_log::log::{info, warn};
 use tokio::fs::File;
@@ -295,37 +297,41 @@ async fn alt_tab() -> Result<(), String> {
 // cover_monitor: stretch the overlay over the game without losing "on top"
 // ---------------------------------------------------------------------------
 
-// Muffin (Cinnamon) and Mutter ignore "always on top" for maximized windows, so
-// on Linux we size by hand instead of maximize(). On X11, a window of exactly
-// the monitor's size can go fullscreen and hide the panel: hence one pixel less.
-// On Wayland the same explicit sizing avoids maximize() demoting the overlay
-// layer; re-assert always-on-top after the resize.
+// X11: Muffin/Mutter ignore always-on-top for maximized windows, and a window
+// of exactly the monitor size can go fullscreen and hide the panel — size by
+// hand (height - 1) at the monitor origin.
+// Wayland: compositors ignore client `set_position`, so explicit geometry ends
+// up offset (seen on COSMIC). Prefer maximize() and re-assert always-on-top.
 #[tauri::command]
 fn cover_monitor(window: WebviewWindow) -> Result<(), String> {
     let err = |e: tauri::Error| e.to_string();
 
     #[cfg(target_os = "linux")]
     {
-        if let Some(monitor) = window.current_monitor().map_err(err)? {
-            let height = if linux_session::is_x11() {
-                monitor.size().height.saturating_sub(1)
-            } else {
-                monitor.size().height
-            };
-            let size = PhysicalSize::new(monitor.size().width, height);
-            window.set_position(*monitor.position()).map_err(err)?;
-            window.set_size(size).map_err(err)?;
-            // Some compositors clear always-on-top after a geometry change.
+        if linux_session::is_wayland() {
+            window.maximize().map_err(err)?;
             let _ = window.set_always_on_top(true);
-            info!(
-                "cover_monitor: sized to {}x{} (wayland={})",
-                size.width,
-                size.height,
-                linux_session::is_wayland()
-            );
+            info!("cover_monitor: maximized (wayland)");
             return Ok(());
         }
-        warn!("cover_monitor: no monitor info, falling back to maximize");
+
+        if linux_session::is_x11() {
+            if let Some(monitor) = window.current_monitor().map_err(err)? {
+                let size = PhysicalSize::new(
+                    monitor.size().width,
+                    monitor.size().height.saturating_sub(1),
+                );
+                window.set_position(*monitor.position()).map_err(err)?;
+                window.set_size(size).map_err(err)?;
+                let _ = window.set_always_on_top(true);
+                info!(
+                    "cover_monitor: sized to {}x{} (x11)",
+                    size.width, size.height
+                );
+                return Ok(());
+            }
+            warn!("cover_monitor: no monitor info on x11, falling back to maximize");
+        }
     }
 
     window.maximize().map_err(err)?;
@@ -395,23 +401,41 @@ fn install_kwin_rule() -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    if ipc::maybe_handle_cli_and_exit() {
+        return;
+    }
+
     tauri::Builder::default()
         .manage(portal_shortcuts::PortalShortcutsState::new())
-        .setup(|_| {
+        .setup(|app| {
             if let Ok(duration) = SystemTime::now().duration_since(UNIX_EPOCH) {
                 info!("tauri start: {}", duration.as_millis());
             }
             #[cfg(target_os = "linux")]
             {
                 info!(
-                    "linux session: wayland={} x11={}",
+                    "linux session: wayland={} x11={} (gdk_forces_x11={})",
                     linux_session::is_wayland(),
-                    linux_session::is_x11()
+                    linux_session::is_x11(),
+                    linux_session::gdk_forces_x11()
                 );
+                ipc::start_listener(app.handle().clone());
             }
+            let _ = app;
             Ok(())
         })
-        .plugin(tauri_plugin_single_instance::init(|_app, _args, _cwd| {}))
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            #[cfg(target_os = "linux")]
+            if ipc::wants_toggle(&args) {
+                info!("single-instance: toggle requested via second launch");
+                let _ = app.emit(ipc::EVENT_TOGGLE_PASSTHROUGH, ());
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (app, args);
+            }
+        }))
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_fs::init())
@@ -438,6 +462,12 @@ pub fn run() {
             portal_shortcuts::portal_unregister_shortcut,
             portal_shortcuts::portal_is_shortcut_registered,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app_handle, event| {
+            if let RunEvent::Exit = event {
+                #[cfg(target_os = "linux")]
+                ipc::cleanup_socket();
+            }
+        });
 }

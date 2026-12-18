@@ -36,7 +36,22 @@ Qutm is built to be **simple and lightweight**, with **Linux & Windows as a main
 
 All shortcuts can be changed in Settings.
 
-On Linux **Wayland**, global shortcuts use the `xdg-desktop-portal` GlobalShortcuts portal (your desktop may prompt for permission on first bind and can remap the preferred keys). On X11, Windows, and macOS they use the usual global-shortcut plugin. **Auto passthrough** (on by default in Settings) returns clicks to the game when you click empty overlay space or when the overlay hides.
+On Linux **Wayland**, global shortcuts try the `xdg-desktop-portal` GlobalShortcuts portal first (your desktop may prompt for permission on first bind and can remap the preferred keys). If the portal is missing (e.g. Pop!_OS COSMIC), Qutm falls back to the global-shortcut plugin when possible, and always exposes a local CLI toggle for desktop keybindings:
+
+```bash
+# With Qutm already running, bind this in your DE keyboard settings:
+qutm --toggle-passthrough
+# alias:
+qutm --toggle-overlay
+```
+
+**COSMIC (Pop!_OS):** Settings → Input Devices → Keyboard → Custom shortcuts → add command `qutm --toggle-passthrough` (or the full AppImage/binary path).
+
+**GNOME:** Settings → Keyboard → Keyboard Shortcuts → Custom → same command.
+
+Dev tip: `GDK_BACKEND=x11 bun run tauri dev` forces the X11/XWayland path (plugin shortcuts + explicit window geometry) even inside a Wayland session.
+
+On X11, Windows, and macOS they use the usual global-shortcut plugin. **Auto passthrough** (on by default in Settings) returns clicks to the game when you click empty overlay space or when the overlay hides.
 
 ## Install
 

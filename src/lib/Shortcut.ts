@@ -30,20 +30,25 @@ export const [shortcuts, setShortcuts] = createStore<Record<string, Shortcut>>(
 export const [errors, setErrors] = createStore<Record<string, boolean>>({});
 const users = new Map<string, number>();
 
-/** Linux Wayland: xdg-desktop-portal GlobalShortcuts instead of the plugin. */
+/** Linux Wayland: try portal first; fall back to plugin if unavailable. */
 let usePortal: boolean | undefined;
+let portalFailed = false;
 const portalActions = new Map<string, () => void>();
 let portalListener: Promise<() => void> | undefined;
+let unavailableListener: Promise<() => void> | undefined;
 
 const ensurePortalBackend = async () => {
+  if (portalFailed) return false;
   if (usePortal !== undefined) return usePortal;
+
   try {
     usePortal = await invoke<boolean>("uses_portal_shortcuts");
   } catch {
     usePortal = false;
   }
+
   if (usePortal) {
-    info("shortcuts: using xdg-desktop-portal GlobalShortcuts (Wayland)");
+    info("shortcuts: trying xdg-desktop-portal GlobalShortcuts (Wayland)");
     portalListener ??= listen<{ id: string }>(
       "portal-shortcut-activated",
       (e) => {
@@ -55,11 +60,29 @@ const ensurePortalBackend = async () => {
       return () => {};
     });
 
-    listen<string>("portal-shortcuts-unavailable", (e) => {
-      warn(`portal shortcuts unavailable: ${e.payload}`);
-    }).catch((e) => error(String(e)));
+    unavailableListener ??= listen<string>(
+      "portal-shortcuts-unavailable",
+      (e) => {
+        warn(`portal shortcuts unavailable: ${e.payload}`);
+        portalFailed = true;
+        usePortal = false;
+      },
+    ).catch((e) => {
+      error(String(e));
+      return () => {};
+    });
   }
   return usePortal;
+};
+
+const registerWithPlugin = async (name: string, sc: Shortcut) => {
+  await register(sc.key, (e) => {
+    if (e.state !== "Released") return;
+    sc.action();
+  });
+  setErrors((s) => {
+    s[name] = false;
+  });
 };
 
 const registerShortcut = async (name: string, sc: Shortcut) => {
@@ -68,21 +91,27 @@ const registerShortcut = async (name: string, sc: Shortcut) => {
   try {
     if (await ensurePortalBackend()) {
       portalActions.set(name, sc.action);
-      await invoke("portal_register_shortcut", {
-        id: name,
-        key: sc.key,
-        description: `Qutm: ${name}`,
-      });
-    } else {
-      await register(sc.key, (e) => {
-        if (e.state !== "Released") return;
-        sc.action();
-      });
+      try {
+        await invoke("portal_register_shortcut", {
+          id: name,
+          key: sc.key,
+          description: `Qutm: ${name}`,
+        });
+        setErrors((s) => {
+          s[name] = false;
+        });
+        return;
+      } catch (e) {
+        warn(
+          `portal register failed for ${name}, falling back to global-shortcut plugin: ${e}`,
+        );
+        portalFailed = true;
+        usePortal = false;
+        portalActions.delete(name);
+      }
     }
 
-    setErrors((s) => {
-      s[name] = false;
-    });
+    await registerWithPlugin(name, sc);
   } catch (e) {
     setErrors((s) => {
       s[name] = true;
@@ -94,7 +123,7 @@ const registerShortcut = async (name: string, sc: Shortcut) => {
 
 const unregisterShortcut = async (name: string, key: string) => {
   try {
-    if (await ensurePortalBackend()) {
+    if ((await ensurePortalBackend()) && !portalFailed) {
       portalActions.delete(name);
       await invoke("portal_unregister_shortcut", { id: name });
       return;
@@ -153,6 +182,9 @@ createRoot(() => {
         const p = portalListener;
         portalListener = undefined;
         p?.then((fn) => fn());
+        const u = unavailableListener;
+        unavailableListener = undefined;
+        u?.then((fn) => fn());
       })
       .then((fn) => {
         if (disposed) fn();
@@ -174,13 +206,13 @@ export const updateShortcut = async (
   const prev = shortcuts[name];
   if (!prev) return;
 
-  if (await ensurePortalBackend()) {
+  if ((await ensurePortalBackend()) && !portalFailed) {
     const wasActive = await invoke<boolean>("portal_is_shortcut_registered", {
       id: name,
     }).catch(() => false);
     if (wasActive) await unregisterShortcut(name, prev.key);
   } else {
-    const isReg = await isRegistered(prev.key);
+    const isReg = await isRegistered(prev.key).catch(() => false);
     if (isReg) await unregisterShortcut(name, prev.key);
   }
 

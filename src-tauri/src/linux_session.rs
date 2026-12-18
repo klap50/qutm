@@ -1,23 +1,68 @@
 //! Linux session / display-server helpers shared by overlay and shortcuts.
 
-/// True when the process is in a Wayland session (native Wayland, not XWayland-only).
-pub fn is_wayland() -> bool {
-    std::env::var_os("WAYLAND_DISPLAY").is_some()
-        || std::env::var("XDG_SESSION_TYPE")
-            .map(|t| t.eq_ignore_ascii_case("wayland"))
-            .unwrap_or(false)
+/// True when `GDK_BACKEND` forces the X11 backend (e.g. `x11` or `x11,wayland`).
+///
+/// WebKitGTK / GDK honor the first listed backend, so `GDK_BACKEND=x11` runs the
+/// app under XWayland even inside a Wayland session.
+pub fn gdk_forces_x11() -> bool {
+    gdk_forces_x11_value(std::env::var("GDK_BACKEND").ok().as_deref())
 }
 
-/// True when the session is X11 (or XWayland apps forced via GDK_BACKEND=x11
-/// when WAYLAND_DISPLAY is unset for this process).
-pub fn is_x11() -> bool {
-    if is_wayland() {
+pub(crate) fn gdk_forces_x11_value(gdk_backend: Option<&str>) -> bool {
+    let Some(backend) = gdk_backend else {
+        return false;
+    };
+    backend
+        .split(',')
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .is_some_and(|first| first.eq_ignore_ascii_case("x11"))
+}
+
+/// True when this process should behave as native Wayland (not XWayland).
+pub fn is_wayland() -> bool {
+    is_wayland_with(
+        std::env::var("GDK_BACKEND").ok().as_deref(),
+        std::env::var_os("WAYLAND_DISPLAY").is_some(),
+        std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
+    )
+}
+
+pub(crate) fn is_wayland_with(
+    gdk_backend: Option<&str>,
+    wayland_display: bool,
+    session_type: Option<&str>,
+) -> bool {
+    if gdk_forces_x11_value(gdk_backend) {
         return false;
     }
-    std::env::var_os("DISPLAY").is_some()
-        || std::env::var("XDG_SESSION_TYPE")
-            .map(|t| t.eq_ignore_ascii_case("x11"))
-            .unwrap_or(false)
+    wayland_display
+        || session_type.is_some_and(|t| t.eq_ignore_ascii_case("wayland"))
+}
+
+/// True when this process should use X11 / XWayland window and shortcut paths.
+pub fn is_x11() -> bool {
+    is_x11_with(
+        std::env::var("GDK_BACKEND").ok().as_deref(),
+        std::env::var_os("WAYLAND_DISPLAY").is_some(),
+        std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
+        std::env::var_os("DISPLAY").is_some(),
+    )
+}
+
+pub(crate) fn is_x11_with(
+    gdk_backend: Option<&str>,
+    wayland_display: bool,
+    session_type: Option<&str>,
+    display: bool,
+) -> bool {
+    if gdk_forces_x11_value(gdk_backend) {
+        return true;
+    }
+    if is_wayland_with(gdk_backend, wayland_display, session_type) {
+        return false;
+    }
+    display || session_type.is_some_and(|t| t.eq_ignore_ascii_case("x11"))
 }
 
 #[cfg(test)]
@@ -25,19 +70,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wayland_beats_x11_when_both_hints_present() {
-        // SAFETY: tests run single-threaded here; we restore env after.
-        unsafe {
-            std::env::set_var("WAYLAND_DISPLAY", "wayland-0");
-            std::env::set_var("XDG_SESSION_TYPE", "wayland");
-            std::env::set_var("DISPLAY", ":0");
-        }
-        assert!(is_wayland());
-        assert!(!is_x11());
-        unsafe {
-            std::env::remove_var("WAYLAND_DISPLAY");
-            std::env::remove_var("XDG_SESSION_TYPE");
-            std::env::remove_var("DISPLAY");
-        }
+    fn wayland_when_session_hints_say_so() {
+        assert!(is_wayland_with(None, true, Some("wayland")));
+        assert!(!is_x11_with(None, true, Some("wayland"), true));
+    }
+
+    #[test]
+    fn gdk_backend_x11_forces_xwayland_path() {
+        assert!(gdk_forces_x11_value(Some("x11")));
+        assert!(gdk_forces_x11_value(Some("x11,wayland")));
+        assert!(gdk_forces_x11_value(Some(" X11 ")));
+        assert!(!gdk_forces_x11_value(Some("wayland")));
+        assert!(!gdk_forces_x11_value(Some("wayland,x11")));
+        assert!(!gdk_forces_x11_value(None));
+
+        assert!(!is_wayland_with(
+            Some("x11"),
+            true,
+            Some("wayland"),
+        ));
+        assert!(is_x11_with(Some("x11"), true, Some("wayland"), true));
+        assert!(is_x11_with(
+            Some("x11,wayland"),
+            true,
+            Some("wayland"),
+            false,
+        ));
+    }
+
+    #[test]
+    fn pure_x11_session() {
+        assert!(!is_wayland_with(None, false, Some("x11")));
+        assert!(is_x11_with(None, false, Some("x11"), true));
     }
 }
