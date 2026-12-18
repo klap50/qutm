@@ -153,6 +153,7 @@ export function WidgetBase(props: {
   return (
     <div
       ref={(el) => (container = el)}
+      data-qutm-interactive
       class={["absolute flex items-start gap-2", { "select-none": dragging() }]}
       style={{
         left: `${pos().x}px`,

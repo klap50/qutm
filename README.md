@@ -36,6 +36,50 @@ Qutm is built to be **simple and lightweight**, with **Linux & Windows as a main
 
 All shortcuts can be changed in Settings.
 
+## Linux & Wayland
+
+Linux is a first-class target. On Wayland, Qutm adds a few compositor-aware paths so the overlay can stay above the game and remain usable without fighting the desktop.
+
+### Overlay layer (`wlr-layer-shell`)
+
+On compositors that implement `zwlr_layer_shell_v1` — including **Pop!_OS COSMIC**, Hyprland, Sway, River, and LabWC — Qutm can run as a Wayland **Overlay** surface: it stays above Path of Exile 2, does not steal focus, and does not drop behind when you click the game.
+
+Install the runtime library (loaded dynamically; not required to *build* Qutm):
+
+| Distro | Package |
+|---|---|
+| Pop!_OS / Ubuntu / Debian | `sudo apt install libgtk-layer-shell0` |
+| Arch / Fedora | `gtk-layer-shell` |
+
+If the library is missing or the compositor does not support layer-shell (for example many GNOME/KDE setups), Qutm logs that and continues with a normal window.
+
+### Global shortcuts on Wayland
+
+1. **Portal first** — Qutm tries `xdg-desktop-portal` **GlobalShortcuts** (GNOME, KDE, Hyprland, and others). The desktop may prompt once and can remap the preferred keys.
+2. **CLI toggle** — when the portal is unavailable (notably **Pop!_OS COSMIC**), bind a custom desktop shortcut to:
+
+```bash
+qutm --toggle-passthrough
+# alias:
+qutm --toggle-overlay
+```
+
+Qutm must already be running. The command talks to the live instance over `$XDG_RUNTIME_DIR/qutm.sock` and exits immediately.
+
+- **COSMIC:** Settings → Input Devices → Keyboard → Custom shortcuts → command above (or the full AppImage/binary path).
+- **GNOME:** Settings → Keyboard → Keyboard Shortcuts → Custom → same command.
+
+On X11, Windows, and macOS, shortcuts use the usual global-shortcut plugin.
+
+### Auto passthrough
+
+Enabled by default (Settings → Application). While interactive mode is on, clicking empty overlay space — or when the overlay hides — returns clicks to the game. Manual `Ctrl+Shift+F` and `Esc` still work.
+
+### X11 / XWayland and KDE
+
+- To force the X11/XWayland GTK backend: `GDK_BACKEND=x11`.
+- On KDE Wayland, the existing KWin keep-above rule offer is unchanged.
+
 ## Install
 
 Download the latest version from the [Releases page](https://github.com/Vyary/qutm/releases/latest), run it, and follow the quick setup.
@@ -84,6 +128,8 @@ Build a release binary:
 ```bash
 npm run tauri build
 ```
+
+**Linux notes for contributors:** `GDK_BACKEND=x11` forces the X11/XWayland GTK path during `tauri dev`. On Wayland, install `libgtk-layer-shell0` (or distro equivalent) to exercise the Overlay layer path locally.
 
 ## Contributing
 

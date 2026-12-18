@@ -1,10 +1,19 @@
+mod portal_shortcuts;
+
+#[cfg(target_os = "linux")]
+mod ipc;
+#[cfg(target_os = "linux")]
+mod layer_shell;
+#[cfg(target_os = "linux")]
+mod linux_session;
+
 use enigo::{Direction, Enigo, Key, Keyboard, Settings};
 use serde::Serialize;
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::AppHandle;
-use tauri::{Emitter, PhysicalSize, WebviewWindow, Window};
+use tauri::{Emitter, Manager, PhysicalSize, RunEvent, WebviewWindow, Window};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_log::log::{info, warn};
 use tokio::fs::File;
@@ -290,28 +299,79 @@ async fn alt_tab() -> Result<(), String> {
 // cover_monitor: stretch the overlay over the game without losing "on top"
 // ---------------------------------------------------------------------------
 
-fn is_x11() -> bool {
-    cfg!(target_os = "linux") && std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t == "x11")
-}
-
-// Muffin (Cinnamon) and Mutter ignore "always on top" for maximized windows, so
-// on X11 the window is sized by hand instead. They also make a window of exactly
-// the monitor's size fullscreen, which hides the panel: hence one pixel less.
+// Layer-shell (native Wayland): anchors fill the output — skip maximize.
+// Pure X11: size by hand (height - 1) so always-on-top is kept.
+// Wayland host without layer-shell (incl. XWayland): maximize — set_position
+// is ignored and offsets the window on COSMIC.
 #[tauri::command]
 fn cover_monitor(window: WebviewWindow) -> Result<(), String> {
     let err = |e: tauri::Error| e.to_string();
-    let monitor = if is_x11() {
-        window.current_monitor().map_err(err)?
-    } else {
-        None
-    };
-    let Some(monitor) = monitor else {
-        return window.maximize().map_err(err);
-    };
 
-    let size = PhysicalSize::new(monitor.size().width, monitor.size().height - 1);
-    window.set_position(*monitor.position()).map_err(err)?;
-    window.set_size(size).map_err(err)
+    #[cfg(target_os = "linux")]
+    {
+        if layer_shell::is_active() {
+            let _ = window.set_always_on_top(true);
+            info!("cover_monitor: layer-shell anchors (skip maximize)");
+            return Ok(());
+        }
+
+        if linux_session::has_wayland_compositor() {
+            window.maximize().map_err(err)?;
+            let _ = window.set_always_on_top(true);
+            info!(
+                "cover_monitor: maximized (wayland host; native_wayland={} xwayland={})",
+                linux_session::is_wayland(),
+                linux_session::is_x11() && linux_session::has_wayland_compositor()
+            );
+            return Ok(());
+        }
+
+        // Pure X11 session — no Wayland compositor.
+        if let Some(monitor) = window.current_monitor().map_err(err)? {
+            let size = PhysicalSize::new(
+                monitor.size().width,
+                monitor.size().height.saturating_sub(1),
+            );
+            window.set_position(*monitor.position()).map_err(err)?;
+            window.set_size(size).map_err(err)?;
+            let _ = window.set_always_on_top(true);
+            info!(
+                "cover_monitor: sized to {}x{} (pure x11)",
+                size.width, size.height
+            );
+            return Ok(());
+        }
+        warn!("cover_monitor: no monitor info on x11, falling back to maximize");
+    }
+
+    window.maximize().map_err(err)?;
+    let _ = window.set_always_on_top(true);
+    Ok(())
+}
+
+/// Linux Wayland: sync layer-shell keyboard mode + empty input regions.
+/// `enabled` true = passthrough (clicks go to the game).
+#[tauri::command]
+fn set_overlay_passthrough(window: WebviewWindow, enabled: bool) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        return layer_shell::set_passthrough(&window, enabled);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (window, enabled);
+        Ok(())
+    }
+}
+
+#[tauri::command]
+fn layer_shell_active() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        return layer_shell::is_active();
+    }
+    #[cfg(not(target_os = "linux"))]
+    false
 }
 
 // ---------------------------------------------------------------------------
@@ -321,9 +381,14 @@ fn cover_monitor(window: WebviewWindow) -> Result<(), String> {
 const SCRIPT: &str = include_str!("../kwin-rule.sh");
 
 fn is_kde_wayland() -> bool {
-    let var = |k: &str| std::env::var(k).unwrap_or_default();
-    var("XDG_CURRENT_DESKTOP").split(':').any(|d| d == "KDE")
-        && var("XDG_SESSION_TYPE") == "wayland"
+    #[cfg(target_os = "linux")]
+    {
+        let var = |k: &str| std::env::var(k).unwrap_or_default();
+        return var("XDG_CURRENT_DESKTOP").split(':').any(|d| d == "KDE")
+            && linux_session::is_wayland();
+    }
+    #[cfg(not(target_os = "linux"))]
+    false
 }
 
 // The AppImage puts its bundled libraries on LD_LIBRARY_PATH, which breaks
@@ -371,14 +436,54 @@ fn install_kwin_rule() -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    if ipc::maybe_handle_cli_and_exit() {
+        return;
+    }
+
     tauri::Builder::default()
-        .setup(|_| {
+        .manage(portal_shortcuts::PortalShortcutsState::new())
+        .setup(|app| {
             if let Ok(duration) = SystemTime::now().duration_since(UNIX_EPOCH) {
                 info!("tauri start: {}", duration.as_millis());
             }
+            #[cfg(target_os = "linux")]
+            {
+                info!(
+                    "linux session: wayland={} x11={} wayland_host={} (gdk_forces_x11={})",
+                    linux_session::is_wayland(),
+                    linux_session::is_x11(),
+                    linux_session::has_wayland_compositor(),
+                    linux_session::gdk_forces_x11()
+                );
+                ipc::start_listener(app.handle().clone());
+
+                // Window starts with visible=false so we can init layer-shell
+                // before realize/map, then show.
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = layer_shell::try_init(&window);
+                    if let Err(e) = window.show() {
+                        warn!("failed to show main window: {e}");
+                    }
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+            }
             Ok(())
         })
-        .plugin(tauri_plugin_single_instance::init(|_app, _args, _cwd| {}))
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            #[cfg(target_os = "linux")]
+            if ipc::wants_toggle(&args) {
+                info!("single-instance: toggle requested via second launch");
+                let _ = app.emit(ipc::EVENT_TOGGLE_PASSTHROUGH, ());
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (app, args);
+            }
+        }))
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_fs::init())
@@ -399,8 +504,20 @@ pub fn run() {
             alt_tab,
             cover_monitor,
             should_offer_kwin_rule,
-            install_kwin_rule
+            install_kwin_rule,
+            portal_shortcuts::uses_portal_shortcuts,
+            portal_shortcuts::portal_register_shortcut,
+            portal_shortcuts::portal_unregister_shortcut,
+            portal_shortcuts::portal_is_shortcut_registered,
+            set_overlay_passthrough,
+            layer_shell_active,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app_handle, event| {
+            if let RunEvent::Exit = event {
+                #[cfg(target_os = "linux")]
+                ipc::cleanup_socket();
+            }
+        });
 }

@@ -2,7 +2,9 @@ import { createSignal, onSettled, Show } from "solid-js";
 import "./App.css";
 import {
   enablePassthrough,
+  maybeAutoPassthroughFromBackground,
   passthrough,
+  schedulePassthroughReassert,
   togglePassthrough,
 } from "./lib/Passthrough";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -21,6 +23,7 @@ import { Layout, showLayout } from "./components/Layout/Layout";
 import { Price, showPrice } from "./components/Price/Price";
 import { closeOverlay, setCloseOverlay } from "./lib/CloseOverlay";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { Inventory, showInventory } from "./components/Inventory/Inventory";
 import { SetupFlow, showSetup } from "./components/Settings/SetupFlow";
 import { Settings, showSettings } from "./components/Settings/Settings";
@@ -49,7 +52,11 @@ function App() {
   const onLoad = async () => {
     invoke("cover_monitor")
       .catch((e) => error(String(e)))
-      .then(() => enablePassthrough())
+      .then(() => {
+        enablePassthrough();
+        // Wayland maximize/configure is async; input region can reset — re-apply.
+        schedulePassthroughReassert();
+      })
       .finally(() => {
         setStartComplete(true);
       });
@@ -79,13 +86,24 @@ function App() {
     onLoad();
 
     let disposed = false;
-    let unlisten: (() => void) | undefined;
+    let unlistenClose: (() => void) | undefined;
+    let unlistenCli: (() => void) | undefined;
 
     getCurrentWindow()
       .onCloseRequested(async () => await cleanUp())
       .then((fn) => {
         if (disposed) fn();
-        else unlisten = fn;
+        else unlistenClose = fn;
+      })
+      .catch((e) => error(String(e)));
+
+    // Desktop keybinding → `qutm --toggle-passthrough` (Unix socket / 2nd instance).
+    listen("cli-toggle-passthrough", () => {
+      togglePassthrough();
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlistenCli = fn;
       })
       .catch((e) => error(String(e)));
 
@@ -95,7 +113,8 @@ function App() {
     return () => {
       cleanUp();
       disposed = true;
-      unlisten?.();
+      unlistenClose?.();
+      unlistenCli?.();
     };
   });
 
@@ -110,6 +129,10 @@ function App() {
         },
         { hidden: !startComplete() },
       ]}
+      onPointerDown={(e) => {
+        if (activeTour() || showSetup() || showSettings()) return;
+        maybeAutoPassthroughFromBackground(e);
+      }}
     >
       <Show when={closeOverlay() && !passthrough()}>
         <div
