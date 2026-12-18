@@ -51,7 +51,16 @@ qutm --toggle-overlay
 
 Dev tip: `GDK_BACKEND=x11 bun run tauri dev` forces the X11/XWayland GTK backend (plugin shortcuts) even inside a Wayland session. Under a Wayland *compositor* (including XWayland on COSMIC), the overlay still uses `maximize()` for placement because client `set_position` is ignored.
 
-**COSMIC recommended combo:** if native Wayland click-through stays blocked (GTK3/WebKitGTK input region after maximize), run with `GDK_BACKEND=x11` and bind `qutm --toggle-passthrough` as a desktop shortcut.
+**COSMIC / wlroots Wayland (recommended):** install the layer-shell library so Qutm can sit on the compositor `Overlay` layer (stays above PoE 2 without stealing focus):
+
+```bash
+sudo apt install libgtk-layer-shell0   # Pop!_OS / Ubuntu
+# Arch: gtk-layer-shell
+```
+
+Then run Qutm normally (native Wayland) and bind a custom shortcut to `qutm --toggle-passthrough`. Logs should show `layer-shell: active (layer=OVERLAY, ...)`.
+
+If `libgtk-layer-shell0` is missing or the compositor lacks `zwlr_layer_shell_v1`, Qutm falls back to a normal window. In that case use `GDK_BACKEND=x11` + `qutm --toggle-passthrough` (XWayland click-through works; always-on-top may still drop behind the game on COSMIC).
 
 On X11, Windows, and macOS they use the usual global-shortcut plugin. **Auto passthrough** (on by default in Settings) returns clicks to the game when you click empty overlay space or when the overlay hides.
 

@@ -3,6 +3,8 @@ mod portal_shortcuts;
 #[cfg(target_os = "linux")]
 mod ipc;
 #[cfg(target_os = "linux")]
+mod layer_shell;
+#[cfg(target_os = "linux")]
 mod linux_session;
 
 use enigo::{Direction, Enigo, Key, Keyboard, Settings};
@@ -11,7 +13,7 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::AppHandle;
-use tauri::{Emitter, PhysicalSize, RunEvent, WebviewWindow, Window};
+use tauri::{Emitter, Manager, PhysicalSize, RunEvent, WebviewWindow, Window};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_log::log::{info, warn};
 use tokio::fs::File;
@@ -297,18 +299,22 @@ async fn alt_tab() -> Result<(), String> {
 // cover_monitor: stretch the overlay over the game without losing "on top"
 // ---------------------------------------------------------------------------
 
-// Pure X11: Muffin/Mutter ignore always-on-top for maximized windows, and a
-// window of exactly the monitor size can go fullscreen and hide the panel —
-// size by hand (height - 1) at the monitor origin.
-// Wayland host (native Wayland *or* XWayland under COSMIC/etc.): compositors
-// ignore client `set_position`, so explicit geometry ends up offset. Prefer
-// maximize() and re-assert always-on-top.
+// Layer-shell (native Wayland): anchors fill the output — skip maximize.
+// Pure X11: size by hand (height - 1) so always-on-top is kept.
+// Wayland host without layer-shell (incl. XWayland): maximize — set_position
+// is ignored and offsets the window on COSMIC.
 #[tauri::command]
 fn cover_monitor(window: WebviewWindow) -> Result<(), String> {
     let err = |e: tauri::Error| e.to_string();
 
     #[cfg(target_os = "linux")]
     {
+        if layer_shell::is_active() {
+            let _ = window.set_always_on_top(true);
+            info!("cover_monitor: layer-shell anchors (skip maximize)");
+            return Ok(());
+        }
+
         if linux_session::has_wayland_compositor() {
             window.maximize().map_err(err)?;
             let _ = window.set_always_on_top(true);
@@ -341,6 +347,31 @@ fn cover_monitor(window: WebviewWindow) -> Result<(), String> {
     window.maximize().map_err(err)?;
     let _ = window.set_always_on_top(true);
     Ok(())
+}
+
+/// Linux Wayland: sync layer-shell keyboard mode + empty input regions.
+/// `enabled` true = passthrough (clicks go to the game).
+#[tauri::command]
+fn set_overlay_passthrough(window: WebviewWindow, enabled: bool) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        return layer_shell::set_passthrough(&window, enabled);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (window, enabled);
+        Ok(())
+    }
+}
+
+#[tauri::command]
+fn layer_shell_active() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        return layer_shell::is_active();
+    }
+    #[cfg(not(target_os = "linux"))]
+    false
 }
 
 // ---------------------------------------------------------------------------
@@ -426,8 +457,20 @@ pub fn run() {
                     linux_session::gdk_forces_x11()
                 );
                 ipc::start_listener(app.handle().clone());
+
+                // Window starts with visible=false so we can init layer-shell
+                // before realize/map, then show.
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = layer_shell::try_init(&window);
+                    if let Err(e) = window.show() {
+                        warn!("failed to show main window: {e}");
+                    }
+                }
             }
-            let _ = app;
+            #[cfg(not(target_os = "linux"))]
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+            }
             Ok(())
         })
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
@@ -466,6 +509,8 @@ pub fn run() {
             portal_shortcuts::portal_register_shortcut,
             portal_shortcuts::portal_unregister_shortcut,
             portal_shortcuts::portal_is_shortcut_registered,
+            set_overlay_passthrough,
+            layer_shell_active,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

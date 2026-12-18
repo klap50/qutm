@@ -1,4 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { invoke } from "@tauri-apps/api/core";
 import {
   createEffect,
   createRoot,
@@ -27,9 +28,12 @@ export const setAutoPassthrough = async (next: boolean) => {
   await store.save();
 };
 
-/** Re-apply the OS click-through flag to match the current passthrough signal. */
+/** Re-apply OS click-through (+ Linux layer-shell keyboard / input regions). */
 const applyIgnoreCursorEvents = (ignore: boolean) => {
   void appWindow.setIgnoreCursorEvents(ignore).catch((e) => error(String(e)));
+  void invoke("set_overlay_passthrough", { enabled: ignore }).catch((e) =>
+    error(String(e)),
+  );
 };
 
 const enablePassthrough = () => {
