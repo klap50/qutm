@@ -1,4 +1,11 @@
 //! Linux session / display-server helpers shared by overlay and shortcuts.
+//!
+//! Distinguish two things:
+//! - **GTK / WebKit backend** (`is_wayland` / `is_x11`): honors `GDK_BACKEND=x11`
+//!   so shortcuts and X11-specific APIs follow the process backend (incl. XWayland).
+//! - **Host compositor** (`has_wayland_compositor`): true whenever the desktop
+//!   session is Wayland, even if this process runs under XWayland. Window
+//!   placement (`set_position`) is ignored by Wayland compositors for both.
 
 /// True when `GDK_BACKEND` forces the X11 backend (e.g. `x11` or `x11,wayland`).
 ///
@@ -19,6 +26,22 @@ pub(crate) fn gdk_forces_x11_value(gdk_backend: Option<&str>) -> bool {
         .is_some_and(|first| first.eq_ignore_ascii_case("x11"))
 }
 
+/// True when the host desktop session is a Wayland compositor (independent of
+/// whether this process itself uses the Wayland or X11 GDK backend).
+pub fn has_wayland_compositor() -> bool {
+    has_wayland_compositor_with(
+        std::env::var_os("WAYLAND_DISPLAY").is_some(),
+        std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
+    )
+}
+
+pub(crate) fn has_wayland_compositor_with(
+    wayland_display: bool,
+    session_type: Option<&str>,
+) -> bool {
+    wayland_display || session_type.is_some_and(|t| t.eq_ignore_ascii_case("wayland"))
+}
+
 /// True when this process should behave as native Wayland (not XWayland).
 pub fn is_wayland() -> bool {
     is_wayland_with(
@@ -36,11 +59,10 @@ pub(crate) fn is_wayland_with(
     if gdk_forces_x11_value(gdk_backend) {
         return false;
     }
-    wayland_display
-        || session_type.is_some_and(|t| t.eq_ignore_ascii_case("wayland"))
+    has_wayland_compositor_with(wayland_display, session_type)
 }
 
-/// True when this process should use X11 / XWayland window and shortcut paths.
+/// True when this process should use X11 / XWayland shortcut and GDK paths.
 pub fn is_x11() -> bool {
     is_x11_with(
         std::env::var("GDK_BACKEND").ok().as_deref(),
@@ -73,6 +95,7 @@ mod tests {
     fn wayland_when_session_hints_say_so() {
         assert!(is_wayland_with(None, true, Some("wayland")));
         assert!(!is_x11_with(None, true, Some("wayland"), true));
+        assert!(has_wayland_compositor_with(true, Some("wayland")));
     }
 
     #[test]
@@ -84,11 +107,7 @@ mod tests {
         assert!(!gdk_forces_x11_value(Some("wayland,x11")));
         assert!(!gdk_forces_x11_value(None));
 
-        assert!(!is_wayland_with(
-            Some("x11"),
-            true,
-            Some("wayland"),
-        ));
+        assert!(!is_wayland_with(Some("x11"), true, Some("wayland")));
         assert!(is_x11_with(Some("x11"), true, Some("wayland"), true));
         assert!(is_x11_with(
             Some("x11,wayland"),
@@ -96,11 +115,15 @@ mod tests {
             Some("wayland"),
             false,
         ));
+        // Host is still a Wayland compositor (placement must maximize).
+        assert!(has_wayland_compositor_with(true, Some("wayland")));
     }
 
     #[test]
-    fn pure_x11_session() {
+    fn pure_x11_session_has_no_wayland_compositor() {
         assert!(!is_wayland_with(None, false, Some("x11")));
         assert!(is_x11_with(None, false, Some("x11"), true));
+        assert!(!has_wayland_compositor_with(false, Some("x11")));
+        assert!(!has_wayland_compositor_with(false, None));
     }
 }

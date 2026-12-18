@@ -1,7 +1,14 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { createEffect, createRoot, createSignal } from "solid-js";
+import {
+  createEffect,
+  createRoot,
+  createSignal,
+  onSettled,
+  untrack,
+} from "solid-js";
 import { showOverlay } from "./ShowOverlay";
 import { store } from "./Store";
+import { error } from "@tauri-apps/plugin-log";
 
 const appWindow = getCurrentWindow();
 const [passthrough, setPassthrough] = createSignal(false);
@@ -20,21 +27,44 @@ export const setAutoPassthrough = async (next: boolean) => {
   await store.save();
 };
 
+/** Re-apply the OS click-through flag to match the current passthrough signal. */
+const applyIgnoreCursorEvents = (ignore: boolean) => {
+  void appWindow.setIgnoreCursorEvents(ignore).catch((e) => error(String(e)));
+};
+
 const enablePassthrough = () => {
   setPassthrough(true);
-  appWindow.setIgnoreCursorEvents(true);
+  applyIgnoreCursorEvents(true);
 };
 
 const disablePassthrough = () => {
   setPassthrough(false);
-  appWindow.setIgnoreCursorEvents(false);
+  applyIgnoreCursorEvents(false);
 };
 
 const togglePassthrough = () =>
   setPassthrough((s) => {
-    appWindow.setIgnoreCursorEvents(!s);
+    applyIgnoreCursorEvents(!s);
     return !s;
   });
+
+/**
+ * Wayland/GTK: maximize/configure can reset the empty input region that
+ * `setIgnoreCursorEvents(true)` installs. Re-assert after geometry settles.
+ */
+const reassertPassthroughCursor = () => {
+  if (untrack(() => passthrough())) applyIgnoreCursorEvents(true);
+};
+
+/**
+ * Call after `cover_monitor` / maximize: compositor configure is async, so
+ * re-apply click-through a few times while the window settles.
+ */
+const schedulePassthroughReassert = () => {
+  for (const ms of [0, 50, 150, 400, 800]) {
+    setTimeout(reassertPassthroughCursor, ms);
+  }
+};
 
 /**
  * Re-enable click-through when the user presses on empty overlay chrome.
@@ -59,6 +89,28 @@ createRoot(() => {
       }
     },
   );
+
+  onSettled(() => {
+    const unsubs: Array<() => void> = [];
+    let disposed = false;
+
+    const track = (p: Promise<() => void>) => {
+      p.then((fn) => {
+        if (disposed) fn();
+        else unsubs.push(fn);
+      }).catch((e) => error(String(e)));
+    };
+
+    // Re-apply empty input region after compositor resize/move/scale.
+    track(appWindow.onResized(() => reassertPassthroughCursor()));
+    track(appWindow.onMoved(() => reassertPassthroughCursor()));
+    track(appWindow.onScaleChanged(() => reassertPassthroughCursor()));
+
+    return () => {
+      disposed = true;
+      for (const fn of unsubs) fn();
+    };
+  });
 });
 
 export {
@@ -69,4 +121,6 @@ export {
   togglePassthrough,
   autoPassthrough,
   maybeAutoPassthroughFromBackground,
+  reassertPassthroughCursor,
+  schedulePassthroughReassert,
 };

@@ -49,7 +49,9 @@ qutm --toggle-overlay
 
 **GNOME:** Settings → Keyboard → Keyboard Shortcuts → Custom → same command.
 
-Dev tip: `GDK_BACKEND=x11 bun run tauri dev` forces the X11/XWayland path (plugin shortcuts + explicit window geometry) even inside a Wayland session.
+Dev tip: `GDK_BACKEND=x11 bun run tauri dev` forces the X11/XWayland GTK backend (plugin shortcuts) even inside a Wayland session. Under a Wayland *compositor* (including XWayland on COSMIC), the overlay still uses `maximize()` for placement because client `set_position` is ignored.
+
+**COSMIC recommended combo:** if native Wayland click-through stays blocked (GTK3/WebKitGTK input region after maximize), run with `GDK_BACKEND=x11` and bind `qutm --toggle-passthrough` as a desktop shortcut.
 
 On X11, Windows, and macOS they use the usual global-shortcut plugin. **Auto passthrough** (on by default in Settings) returns clicks to the game when you click empty overlay space or when the overlay hides.
 

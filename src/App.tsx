@@ -4,6 +4,7 @@ import {
   enablePassthrough,
   maybeAutoPassthroughFromBackground,
   passthrough,
+  schedulePassthroughReassert,
   togglePassthrough,
 } from "./lib/Passthrough";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -51,7 +52,11 @@ function App() {
   const onLoad = async () => {
     invoke("cover_monitor")
       .catch((e) => error(String(e)))
-      .then(() => enablePassthrough())
+      .then(() => {
+        enablePassthrough();
+        // Wayland maximize/configure is async; input region can reset — re-apply.
+        schedulePassthroughReassert();
+      })
       .finally(() => {
         setStartComplete(true);
       });

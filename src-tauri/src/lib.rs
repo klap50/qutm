@@ -297,41 +297,45 @@ async fn alt_tab() -> Result<(), String> {
 // cover_monitor: stretch the overlay over the game without losing "on top"
 // ---------------------------------------------------------------------------
 
-// X11: Muffin/Mutter ignore always-on-top for maximized windows, and a window
-// of exactly the monitor size can go fullscreen and hide the panel — size by
-// hand (height - 1) at the monitor origin.
-// Wayland: compositors ignore client `set_position`, so explicit geometry ends
-// up offset (seen on COSMIC). Prefer maximize() and re-assert always-on-top.
+// Pure X11: Muffin/Mutter ignore always-on-top for maximized windows, and a
+// window of exactly the monitor size can go fullscreen and hide the panel —
+// size by hand (height - 1) at the monitor origin.
+// Wayland host (native Wayland *or* XWayland under COSMIC/etc.): compositors
+// ignore client `set_position`, so explicit geometry ends up offset. Prefer
+// maximize() and re-assert always-on-top.
 #[tauri::command]
 fn cover_monitor(window: WebviewWindow) -> Result<(), String> {
     let err = |e: tauri::Error| e.to_string();
 
     #[cfg(target_os = "linux")]
     {
-        if linux_session::is_wayland() {
+        if linux_session::has_wayland_compositor() {
             window.maximize().map_err(err)?;
             let _ = window.set_always_on_top(true);
-            info!("cover_monitor: maximized (wayland)");
+            info!(
+                "cover_monitor: maximized (wayland host; native_wayland={} xwayland={})",
+                linux_session::is_wayland(),
+                linux_session::is_x11() && linux_session::has_wayland_compositor()
+            );
             return Ok(());
         }
 
-        if linux_session::is_x11() {
-            if let Some(monitor) = window.current_monitor().map_err(err)? {
-                let size = PhysicalSize::new(
-                    monitor.size().width,
-                    monitor.size().height.saturating_sub(1),
-                );
-                window.set_position(*monitor.position()).map_err(err)?;
-                window.set_size(size).map_err(err)?;
-                let _ = window.set_always_on_top(true);
-                info!(
-                    "cover_monitor: sized to {}x{} (x11)",
-                    size.width, size.height
-                );
-                return Ok(());
-            }
-            warn!("cover_monitor: no monitor info on x11, falling back to maximize");
+        // Pure X11 session — no Wayland compositor.
+        if let Some(monitor) = window.current_monitor().map_err(err)? {
+            let size = PhysicalSize::new(
+                monitor.size().width,
+                monitor.size().height.saturating_sub(1),
+            );
+            window.set_position(*monitor.position()).map_err(err)?;
+            window.set_size(size).map_err(err)?;
+            let _ = window.set_always_on_top(true);
+            info!(
+                "cover_monitor: sized to {}x{} (pure x11)",
+                size.width, size.height
+            );
+            return Ok(());
         }
+        warn!("cover_monitor: no monitor info on x11, falling back to maximize");
     }
 
     window.maximize().map_err(err)?;
@@ -415,9 +419,10 @@ pub fn run() {
             #[cfg(target_os = "linux")]
             {
                 info!(
-                    "linux session: wayland={} x11={} (gdk_forces_x11={})",
+                    "linux session: wayland={} x11={} wayland_host={} (gdk_forces_x11={})",
                     linux_session::is_wayland(),
                     linux_session::is_x11(),
+                    linux_session::has_wayland_compositor(),
                     linux_session::gdk_forces_x11()
                 );
                 ipc::start_listener(app.handle().clone());
