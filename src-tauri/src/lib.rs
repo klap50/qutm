@@ -1,3 +1,8 @@
+mod portal_shortcuts;
+
+#[cfg(target_os = "linux")]
+mod linux_session;
+
 use enigo::{Direction, Enigo, Key, Keyboard, Settings};
 use serde::Serialize;
 use std::process::Command;
@@ -290,28 +295,42 @@ async fn alt_tab() -> Result<(), String> {
 // cover_monitor: stretch the overlay over the game without losing "on top"
 // ---------------------------------------------------------------------------
 
-fn is_x11() -> bool {
-    cfg!(target_os = "linux") && std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t == "x11")
-}
-
 // Muffin (Cinnamon) and Mutter ignore "always on top" for maximized windows, so
-// on X11 the window is sized by hand instead. They also make a window of exactly
-// the monitor's size fullscreen, which hides the panel: hence one pixel less.
+// on Linux we size by hand instead of maximize(). On X11, a window of exactly
+// the monitor's size can go fullscreen and hide the panel: hence one pixel less.
+// On Wayland the same explicit sizing avoids maximize() demoting the overlay
+// layer; re-assert always-on-top after the resize.
 #[tauri::command]
 fn cover_monitor(window: WebviewWindow) -> Result<(), String> {
     let err = |e: tauri::Error| e.to_string();
-    let monitor = if is_x11() {
-        window.current_monitor().map_err(err)?
-    } else {
-        None
-    };
-    let Some(monitor) = monitor else {
-        return window.maximize().map_err(err);
-    };
 
-    let size = PhysicalSize::new(monitor.size().width, monitor.size().height - 1);
-    window.set_position(*monitor.position()).map_err(err)?;
-    window.set_size(size).map_err(err)
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(monitor) = window.current_monitor().map_err(err)? {
+            let height = if linux_session::is_x11() {
+                monitor.size().height.saturating_sub(1)
+            } else {
+                monitor.size().height
+            };
+            let size = PhysicalSize::new(monitor.size().width, height);
+            window.set_position(*monitor.position()).map_err(err)?;
+            window.set_size(size).map_err(err)?;
+            // Some compositors clear always-on-top after a geometry change.
+            let _ = window.set_always_on_top(true);
+            info!(
+                "cover_monitor: sized to {}x{} (wayland={})",
+                size.width,
+                size.height,
+                linux_session::is_wayland()
+            );
+            return Ok(());
+        }
+        warn!("cover_monitor: no monitor info, falling back to maximize");
+    }
+
+    window.maximize().map_err(err)?;
+    let _ = window.set_always_on_top(true);
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -321,9 +340,14 @@ fn cover_monitor(window: WebviewWindow) -> Result<(), String> {
 const SCRIPT: &str = include_str!("../kwin-rule.sh");
 
 fn is_kde_wayland() -> bool {
-    let var = |k: &str| std::env::var(k).unwrap_or_default();
-    var("XDG_CURRENT_DESKTOP").split(':').any(|d| d == "KDE")
-        && var("XDG_SESSION_TYPE") == "wayland"
+    #[cfg(target_os = "linux")]
+    {
+        let var = |k: &str| std::env::var(k).unwrap_or_default();
+        return var("XDG_CURRENT_DESKTOP").split(':').any(|d| d == "KDE")
+            && linux_session::is_wayland();
+    }
+    #[cfg(not(target_os = "linux"))]
+    false
 }
 
 // The AppImage puts its bundled libraries on LD_LIBRARY_PATH, which breaks
@@ -372,9 +396,18 @@ fn install_kwin_rule() -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(portal_shortcuts::PortalShortcutsState::new())
         .setup(|_| {
             if let Ok(duration) = SystemTime::now().duration_since(UNIX_EPOCH) {
                 info!("tauri start: {}", duration.as_millis());
+            }
+            #[cfg(target_os = "linux")]
+            {
+                info!(
+                    "linux session: wayland={} x11={}",
+                    linux_session::is_wayland(),
+                    linux_session::is_x11()
+                );
             }
             Ok(())
         })
@@ -399,7 +432,11 @@ pub fn run() {
             alt_tab,
             cover_monitor,
             should_offer_kwin_rule,
-            install_kwin_rule
+            install_kwin_rule,
+            portal_shortcuts::uses_portal_shortcuts,
+            portal_shortcuts::portal_register_shortcut,
+            portal_shortcuts::portal_unregister_shortcut,
+            portal_shortcuts::portal_is_shortcut_registered,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

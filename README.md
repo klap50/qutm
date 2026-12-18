@@ -36,6 +36,8 @@ Qutm is built to be **simple and lightweight**, with **Linux & Windows as a main
 
 All shortcuts can be changed in Settings.
 
+On Linux **Wayland**, global shortcuts use the `xdg-desktop-portal` GlobalShortcuts portal (your desktop may prompt for permission on first bind and can remap the preferred keys). On X11, Windows, and macOS they use the usual global-shortcut plugin. **Auto passthrough** (on by default in Settings) returns clicks to the game when you click empty overlay space or when the overlay hides.
+
 ## Install
 
 Download the latest version from the [Releases page](https://github.com/Vyary/qutm/releases/latest), run it, and follow the quick setup.

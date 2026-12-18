@@ -2,6 +2,7 @@ import { createSignal, onSettled, Show } from "solid-js";
 import "./App.css";
 import {
   enablePassthrough,
+  maybeAutoPassthroughFromBackground,
   passthrough,
   togglePassthrough,
 } from "./lib/Passthrough";
@@ -110,6 +111,10 @@ function App() {
         },
         { hidden: !startComplete() },
       ]}
+      onPointerDown={(e) => {
+        if (activeTour() || showSetup() || showSettings()) return;
+        maybeAutoPassthroughFromBackground(e);
+      }}
     >
       <Show when={closeOverlay() && !passthrough()}>
         <div

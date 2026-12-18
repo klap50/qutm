@@ -128,7 +128,10 @@ export function SetupFlow() {
   });
 
   return (
-    <div class="absolute z-30 w-176 max-w-[calc(100vw-2rem)] select-none rounded-2xl bg-base-200 ring-1 ring-base-content/5 backdrop-blur-md">
+    <div
+      data-qutm-interactive
+      class="absolute z-30 w-176 max-w-[calc(100vw-2rem)] select-none rounded-2xl bg-base-200 ring-1 ring-base-content/5 backdrop-blur-md"
+    >
       <div class="px-5 pt-4">
         <header class="mb-4 flex items-center justify-between border-b border-base-content/10 pb-3">
           <h2 class="text-sm font-semibold uppercase tracking-widest opacity-80">

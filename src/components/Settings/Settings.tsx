@@ -13,7 +13,11 @@ import { setShowPrice, showPrice } from "../Price/Price";
 import { JSX } from "@solidjs/web/jsx-runtime";
 import { autoUpdate, setAutoUpdate } from "../Updater";
 import { WidgetToggle } from "./WidgetToggle";
-import { enablePassthrough } from "@/lib/Passthrough";
+import {
+  autoPassthrough,
+  enablePassthrough,
+  setAutoPassthrough,
+} from "@/lib/Passthrough";
 import { clearInventory } from "../Inventory/InventoryState";
 import { startTour } from "../Help/Tour";
 import { createPersistedSignal } from "@/lib/CreatePersistedSignal";
@@ -118,6 +122,7 @@ export function Settings() {
 
   return (
     <div
+      data-qutm-interactive
       class={[
         "absolute top-1/2 left-1/2 z-20 flex h-[min(780px,calc(100dvh-2rem))] w-[min(960px,95vw)] -translate-x-1/2 -translate-y-1/2 select-none flex-col overflow-hidden rounded-box border border-base-content/10 bg-base-200 shadow-2xl",
         { hidden: !showSettings() },
@@ -248,7 +253,10 @@ function GeneralSettings() {
     <div class="grid grid-cols-2 items-start gap-4">
       <div class="flex flex-col gap-4">
         <Card title="Overlay Shortcut">
-          <ShortcutRecorder name="overlay" description="Show or hide overlay" />
+          <ShortcutRecorder
+            name="overlay"
+            description="Toggle interactive mode (passthrough)"
+          />
         </Card>
         <AppearanceCard />
       </div>
@@ -302,6 +310,12 @@ function GeneralSettings() {
         </Card>
 
         <Card title="Application">
+          <ToggleRow
+            label="Auto passthrough"
+            description="Return clicks to the game when you click empty overlay space or the overlay hides"
+            checked={autoPassthrough()}
+            onChange={setAutoPassthrough}
+          />
           <ToggleRow
             label="Developer options"
             description="Enable additional debugging options"
